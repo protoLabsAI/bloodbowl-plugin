@@ -427,28 +427,26 @@ def register(registry) -> None:
         registry.on("bloodbowl.turn_ready", _turn_ready)
         log.info("[bloodbowl] turn nudge subscribed")
 
-        # AUTO MODE. One loop, one turn in flight, no events: it asks who is
-        # waited on, fires that seat, and waits for the board to change hands.
+        # THE DRIVER. One loop, one turn in flight, no events: it asks who is waited
+        # on, fires that seat, and waits for the board to change hands.
         #
-        # ⚠️ OPT-IN, AND THE DEFAULT MUST STAY OFF. This loop spends model
-        # capacity with nobody watching — a full-AI match is ~32 turns of
-        # tool-calling against the same gateway real work queues on, and it
-        # outlives the browser tab that started it. It ran on by default once and
-        # quietly competed with in-flight code review for the local models.
-        # Head-to-head does NOT need it: ending your turn nudges the agent
-        # directly, through the subscription above.
+        # It always runs, because it is the only thing that starts an agent's turn —
+        # gating the whole loop on `auto_play` left a person waiting for an opponent
+        # that never moved.
+        #
+        # ⚠️ `auto_play` STILL GATES AGENT-V-AGENT MATCHES, AND ITS DEFAULT MUST STAY
+        # OFF. Those spend model capacity with nobody watching: ~32 turns of
+        # tool-calling against the same gateway real work queues on, outliving the
+        # browser tab that started them. It ran on by default once and quietly
+        # competed with in-flight code review for the local models.
         from . import runner as _runner
 
         def _run_turn(owed: dict) -> None:
             _turn_ready({"data": dict(owed, driven=True)})
 
-        if _runner.auto_play(live_cfg):
-            _runner.start(_run_turn)
-        else:
-            # Stop, don't just skip: a reload is how the setting gets turned OFF,
-            # and a driver started by the previous config is still running.
-            _runner.stop()
-            log.info("[bloodbowl] auto mode off (bloodbowl.auto_play) — the agent plays when nudged")
+        # Stop first: a reload replaces `run_turn`, and `start` keeps the one it has.
+        _runner.stop()
+        _runner.start(_run_turn, full_ai=_runner.auto_play(live_cfg))
 
     try:
         # ⚠️ `reload=` IS NOT OPTIONAL HERE, AND LEAVING IT OUT COSTS THE WHOLE
@@ -469,8 +467,11 @@ def register(registry) -> None:
         #
         # Re-subscribing is safe rather than doubling: the reload drops the old
         # handler, which is exactly why nothing fired at all.
+        from . import runner as _driver
+
         registry.register_surface(
             _start_nudge,
+            stop=_driver.stop,  # turning the plugin off must stop the loop
             name="bloodbowl-turns",
             reload=lambda _cfg=None: _start_nudge(_cfg),
         )
@@ -866,7 +867,10 @@ def _tools(cfg: dict):
         owed = handover.owed(m)
         if not owed:
             return json.dumps({"ok": False, "error": "nobody is waiting on a move"})
+        from . import runner
+
         announce({}, owed)
+        runner.nudge()
         return json.dumps({"ok": True, "nudged": owed})
 
     @tool

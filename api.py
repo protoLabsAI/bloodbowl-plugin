@@ -776,6 +776,9 @@ def build_game_router(cfg: dict | None = None, announce=None):
             return {"ok": False, "error": "nobody is waiting on a move"}
         if announce is not None:
             announce({}, owed)
+        from . import runner
+
+        runner.nudge()
         return {"ok": True, "nudged": owed}
 
     @r.post("/game/end-turn")

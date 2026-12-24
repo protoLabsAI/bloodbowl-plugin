@@ -55,12 +55,32 @@ _STOP = threading.Event()
 #: poll. A person who has just ended their turn should not wait five seconds to
 #: find out the agent noticed.
 _WAKE = threading.Event()
+#: Somebody asked for the current turn to be started again.
+_NUDGE = threading.Event()
+#: May a match with an agent in BOTH seats run by itself? `bloodbowl.auto_play`.
+_FULL_AI = threading.Event()
 _THREAD: threading.Thread | None = None
 
 
 def wake() -> None:
     """The board changed hands — look now."""
     _WAKE.set()
+
+
+def nudge() -> None:
+    """Start the turn that is owed now, even if it was already started once.
+
+    A turn can be lost (the model failed, the job was cancelled) and only a person can
+    tell that from a slow one. Also lets one turn of an agent-v-agent match through
+    while `auto_play` is off: asking for it is the permission.
+    """
+    _NUDGE.set()
+    _WAKE.set()
+
+
+def _unattended(owed: dict) -> bool:
+    """Is nobody at the table? A person in either seat paces the game."""
+    return owed.get("opponent") == "agent"
 
 
 def _rest(seconds: float) -> None:
@@ -121,6 +141,13 @@ def _loop(run_turn) -> None:
                 continue
 
             key = _owed_key(owed)
+            nudged = _NUDGE.is_set()
+            _NUDGE.clear()
+            if nudged:
+                fired.discard(key)
+            elif _unattended(owed) and not _FULL_AI.is_set():
+                _rest(IDLE_POLL_S)
+                continue
             if key in fired:
                 # Already fired. Either the seat is still playing it, or the
                 # board flickered back to it — and firing again is how you get
@@ -144,6 +171,8 @@ def _loop(run_turn) -> None:
             waited = 0.0
             while not _STOP.is_set() and waited < TURN_TIMEOUT_S:
                 _STOP.wait(IDLE_POLL_S)
+                if _NUDGE.is_set():
+                    break  # the outer loop starts it again
                 waited += IDLE_POLL_S
                 now = load_match()
                 if now is None or now.over:
@@ -169,21 +198,30 @@ def _loop(run_turn) -> None:
                 # Fell out on the timeout: the turn never handed over. Say so
                 # loudly — a silent retry here is what made a stuck match look
                 # like a slow one for hours.
+                #
+                # Only a full-AI match retries by itself. Against a person the turn
+                # waits for a nudge: retrying a broken model every ten minutes, all
+                # night, is the unattended spending `auto_play` exists to prevent.
+                retry = _unattended(owed) and _FULL_AI.is_set()
                 log.warning(
-                    "[bloodbowl] auto: %s did not finish H%st%s within %.0fs — firing it again",
+                    "[bloodbowl] auto: %s did not finish H%st%s within %.0fs — %s",
                     owed.get("side"),
                     owed.get("half"),
                     owed.get("turn"),
                     TURN_TIMEOUT_S,
+                    "firing it again" if retry else "waiting for a nudge",
                 )
-                fired.discard(key)
+                if retry:
+                    fired.discard(key)
         except Exception:  # noqa: BLE001 — the runner must outlive any one turn
             log.exception("[bloodbowl] auto: loop error; continuing")
             _rest(IDLE_POLL_S)
 
 
 def auto_play(cfg: dict | None) -> bool:
-    """May the agent play its own turns? OFF unless explicitly switched on.
+    """May a match with an agent in both seats run by itself? OFF unless switched on.
+
+    A match against a person doesn't need this: they pace it by ending their turn.
 
     The default is the safety property, not a preference: this gates a loop that
     spends model capacity unattended. Anything not recognisably "on" is off.
@@ -200,8 +238,9 @@ def auto_play(cfg: dict | None) -> bool:
     return bool(v)
 
 
-def start(run_turn) -> threading.Thread:
-    """Begin driving matches. Idempotent — one runner, never two.
+def start(run_turn, *, full_ai: bool = False) -> threading.Thread:
+    """Begin driving matches. Idempotent — one runner, never two. ``full_ai`` takes effect
+    on a runner that is already going, so the setting can change without a restart.
 
     ⚠️ IT KEEPS THE RUNNER IT ALREADY HAS, including the `run_turn` it was built
     with. Starting a second would be two drivers, which is the entire class of bug
@@ -209,13 +248,15 @@ def start(run_turn) -> threading.Thread:
     first — and a test that forgets is the reason this note is here.
     """
     global _THREAD
+    (_FULL_AI.set if full_ai else _FULL_AI.clear)()
     if _THREAD is not None and _THREAD.is_alive():
         log.debug("[bloodbowl] auto: already running; keeping the existing driver")
         return _THREAD
     _STOP.clear()
+    _NUDGE.clear()
     _THREAD = threading.Thread(target=_loop, args=(run_turn,), name="bloodbowl-auto", daemon=True)
     _THREAD.start()
-    log.info("[bloodbowl] auto mode running — it will play any match where both seats are the agent")
+    log.info("[bloodbowl] turn driver running (agent-v-agent matches: %s)", "on" if full_ai else "off")
     return _THREAD
 
 
