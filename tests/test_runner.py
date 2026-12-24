@@ -187,6 +187,56 @@ def test_a_new_match_starts_with_a_clean_sheet(monkeypatch):
     assert len(fired) == 2, "a new match must get its first turn fired"
 
 
+# --- a person against the agent ----------------------------------------------
+
+
+def _drive(monkeypatch, opponent, *, full_ai=False, timeout=60.0, during=None):
+    fired: list = []
+
+    class _Match:
+        over = False
+        session_id = "s"
+        session_ids = {"home": "s:h", "away": "s:a"}
+
+    owed = {"side": "away", "controller": "agent", "opponent": opponent, "half": 1, "turn": 1, "why": "turn"}
+    monkeypatch.setattr(runner, "IDLE_POLL_S", 0.01)
+    monkeypatch.setattr(runner, "TURN_TIMEOUT_S", timeout)
+    monkeypatch.setattr("bloodbowl.store.load_match", lambda: _Match())
+    monkeypatch.setattr("bloodbowl.engine.handover.owed", lambda m: owed)
+    t = runner.start(lambda o: fired.append(o["side"]), full_ai=full_ai)
+    time.sleep(0.2)
+    if during:
+        during()
+        time.sleep(0.2)
+    runner.stop()
+    t.join(timeout=2)
+    return len(fired)
+
+
+def test_the_agent_answers_a_person_without_auto_play(monkeypatch):
+    """With the default settings you ended your turn and the agent never moved."""
+    assert _drive(monkeypatch, "human") == 1
+
+
+def test_an_agent_v_agent_match_waits_for_auto_play(monkeypatch):
+    assert _drive(monkeypatch, "agent") == 0
+    assert _drive(monkeypatch, "agent", full_ai=True) == 1
+
+
+def test_a_nudge_starts_a_lost_turn_again(monkeypatch):
+    assert _drive(monkeypatch, "human", during=runner.nudge) == 2
+
+
+def test_a_nudge_plays_one_turn_of_an_agent_v_agent_match(monkeypatch):
+    assert _drive(monkeypatch, "agent", during=runner.nudge) == 1
+
+
+def test_a_failed_turn_against_a_person_is_not_retried_unattended(monkeypatch):
+    """Otherwise a broken model is called again every ten minutes, all night."""
+    assert _drive(monkeypatch, "human", timeout=0.03) == 1
+    assert _drive(monkeypatch, "agent", full_ai=True, timeout=0.03) > 1
+
+
 # --- auto mode is OPT-IN -----------------------------------------------------
 # The default is a safety property, not a preference: `start()` drives a loop that
 # spends model capacity unattended. It shipped ON once and quietly competed with

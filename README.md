@@ -94,7 +94,6 @@ about it, and the second is what stops a confident wrong explanation.
 Anything not modelled is **reported, not ignored** — but reported once. The first
 time an unmodelled Skill is relevant, the log says so and then stops; the board in the prompt
 carries the standing list of every unmodelled Skill on the pitch and who has it.
-Ten of the eleven kick-off events say plainly that they were rolled but not applied.
 
 ## Tools
 
@@ -125,7 +124,7 @@ started **from the board** has no conversation behind it, so its turns land in t
 Activity thread until you say `bb_game_here` — "play it here".
 
 If the board is waiting and nothing is happening, `bb_game_nudge` (or
-`POST /game/nudge`) re-sends the signal. A nudge *can* be lost — an agent restart
+`POST /game/nudge`) starts the agent's turn again. A turn *can* be lost — an agent restart
 mid-turn, a cancelled job — and a lost one looks exactly like the agent thinking.
 
 **Two boards, one engine.** `Pitch` is the 2D grid; `Pitch 3D` is the same match rendered
@@ -185,8 +184,16 @@ Knocked-out players **roll to recover** between Drives (D6, 4+ to Reserves) rath
 all coming back — attrition is the game.
 
 **Full AI** — `bb_game_new(you="neither")`, or `POST /game/new {"you": "neither"}` from the
-board. Both seats are agent-played and the game runs itself to full time, each turn's end
-handing over to the next. **Each side gets its own conversation**: two seats out of one
+board. Both seats are agent-played. **It only runs by itself if you turn on `auto_play`**, which is
+off by default because a full match is about 32 long agent turns with nobody watching:
+
+```yaml
+bloodbowl:
+  auto_play: true
+```
+
+With it on, the game plays to full time, each turn's end handing over to the next. With it
+off, each `bb_game_nudge` plays one turn. **Each side gets its own conversation**: two seats out of one
 chat would be a single coach with both hands, reading the plan it just made for the other
 team straight out of its own context. All either seat knows about the opposition is what
 is on the board — which is the point of the engine being the authority. Nobody has to be
@@ -324,8 +331,14 @@ which is worth exercising, since that is what an older host serves.
 
 ## Installing
 
-Copy the directory into an instance's `plugins/` (copy, never symlink) and enable
-it:
+From a protoAgent checkout:
+
+```
+python -m server plugin install https://github.com/protoLabsAI/bloodbowl-plugin
+```
+
+Or paste that URL into **Settings ▸ Plugins** in the console. Then turn it on in
+**Settings ▸ Plugins ▸ Installed**, or from a script:
 
 ```
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
